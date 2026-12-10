@@ -1,6 +1,7 @@
 import React from 'react';
 import { setIcon, Menu } from 'obsidian';
 import { t } from '@/utils/i18n';
+import { getDoc, getWin, showMenu } from '@/utils/nativeInterface';
 import type { InteractionMode } from '@/types';
 import type { PanelViewType } from '@/utils/panelViewType';
 
@@ -62,10 +63,90 @@ interface MenuOption {
     onClick: () => void;
 }
 
+interface DropdownMenuController {
+    /** 在 mousedown 捕获阶段快照"这次按下命中了哪个按钮、其菜单是否打开" */
+    onPointerDown(evt: MouseEvent): void;
+    toggle(
+        key: string,
+        factory: () => Menu,
+        evt: MouseEvent,
+        anchor: HTMLElement | null
+    ): void;
+}
+
+/**
+ * 创建组件内共享的下拉菜单控制器。
+ *
+ * 关键问题：Obsidian 原生菜单会在按钮 click 之前，先通过 mousedown 的
+ * "点击外部关闭"把已打开的菜单关掉并触发 onHide。因此 click 时刻状态已被清空，
+ * 任何基于 click 时刻状态的判断都会失效，"再次点击同一按钮又开一个菜单"。
+ *
+ * 解决方案：在 window 的 mousedown 捕获阶段（早于 Obsidian 的处理器）
+ * 快照这次按下命中的按钮 key，以及当时该按钮的菜单是否处于打开状态：
+ * - 同一按钮 + 按下时菜单是打开的 → click 时关闭并保持关闭；
+ * - 其他按钮 / 菜单外空白 → click 时正常开新菜单。
+ */
+function createDropdownMenuController(): DropdownMenuController {
+    let activeKey: string | null = null;
+    let activeMenu: Menu | null = null;
+    let pressedKey: string | null = null;
+    let pressedMenuWasOpen = false;
+
+    return {
+        onPointerDown(evt: MouseEvent) {
+            const target = evt.target;
+            const el =
+                target instanceof Element
+                    ? target.closest<HTMLElement>('[data-bp-menu-key]')
+                    : null;
+            pressedKey = el?.dataset.bpMenuKey ?? null;
+            pressedMenuWasOpen =
+                pressedKey !== null && activeKey === pressedKey && activeMenu !== null;
+        },
+
+        toggle(key, factory, evt, anchor) {
+            // 同一按钮且按下时其菜单是打开的 → 关闭并保持关闭，绝不开新菜单
+            if (pressedKey === key && pressedMenuWasOpen) {
+                pressedKey = null;
+                pressedMenuWasOpen = false;
+                const menu = activeMenu;
+                activeMenu = null;
+                activeKey = null;
+                menu?.hide();
+                return;
+            }
+
+            pressedKey = null;
+            pressedMenuWasOpen = false;
+
+            // 切换到其他按钮：关闭当前仍打开的菜单
+            if (activeMenu) {
+                const menu = activeMenu;
+                activeMenu = null;
+                activeKey = null;
+                menu.hide();
+            }
+
+            const menu = factory();
+            activeKey = key;
+            activeMenu = menu;
+            menu.onHide(() => {
+                if (activeMenu === menu) {
+                    activeMenu = null;
+                    activeKey = null;
+                }
+            });
+            showMenu(menu, evt, anchor);
+        },
+    };
+}
+
 interface DropdownButtonProps {
     icon: string;
     label: string;
     className?: string;
+    menuKey: string;
+    controller: DropdownMenuController;
     options: MenuOption[];
 }
 
@@ -79,6 +160,8 @@ function DropdownButton({
     icon,
     label,
     className = '',
+    menuKey,
+    controller,
     options,
 }: DropdownButtonProps) {
     const buttonRef = React.useRef<HTMLDivElement | null>(null);
@@ -89,18 +172,35 @@ function DropdownButton({
         }
     }, [icon]);
 
+    React.useEffect(() => {
+        const el = buttonRef.current;
+        if (!el) return;
+        // 捕获阶段监听，确保早于 Obsidian 菜单的"点击外部关闭"处理器执行
+        const handler = (evt: MouseEvent) => controller.onPointerDown(evt);
+        const win = el.win;
+        win.addEventListener('mousedown', handler, true);
+        return () => win.removeEventListener('mousedown', handler, true);
+    }, [controller]);
+
     const handleClick = (e: React.MouseEvent) => {
-        const menu = new Menu();
-        for (const opt of options) {
-            menu.addItem((item) => {
-                item
-                    .setTitle(opt.title)
-                    .setIcon(opt.icon)
-                    .setChecked(opt.checked ? true : false)
-                    .onClick(opt.onClick);
-            });
-        }
-        menu.showAtMouseEvent(e.nativeEvent);
+        controller.toggle(
+            menuKey,
+            () => {
+                const menu = new Menu();
+                for (const opt of options) {
+                    menu.addItem((item) => {
+                        item
+                            .setTitle(opt.title)
+                            .setIcon(opt.icon)
+                            .setChecked(opt.checked ? true : false)
+                            .onClick(opt.onClick);
+                    });
+                }
+                return menu;
+            },
+            e.nativeEvent,
+            buttonRef.current
+        );
     };
 
     return (
@@ -108,6 +208,7 @@ function DropdownButton({
             ref={buttonRef}
             className={`clickable-icon nav-action-button ${className}`.trim()}
             aria-label={label}
+            data-bp-menu-key={menuKey}
             onClick={handleClick}
         />
     );
@@ -126,6 +227,8 @@ export interface NavigationBarProps {
     interactionMode: InteractionMode;
     /** 是否显示导航栏（由外层控制） */
     showTopNavBar?: boolean;
+    /** 原生界面下强制展开搜索框（按钮由 ItemView.addAction 提供） */
+    forceSearchOpen?: boolean;
     /** 视图切换回调，传入选中的视图类型 */
     onChangeView: (viewType: PanelViewType) => void;
     /** 样式切换回调，传入选中的显示样式 */
@@ -151,6 +254,7 @@ export const NavigationBar: React.FC<NavigationBarProps> = ({
     displayStyle,
     interactionMode,
     showTopNavBar = true,
+    forceSearchOpen = false,
     onChangeView,
     onChangeStyle,
     onChangeInteractionMode,
@@ -161,9 +265,33 @@ export const NavigationBar: React.FC<NavigationBarProps> = ({
         return null;
     }
 
-    const [isSearchOpen, setIsSearchOpen] = React.useState(false);
+    const [isSearchOpen, setIsSearchOpen] = React.useState(forceSearchOpen);
     const [searchText, setSearchText] = React.useState('');
     const searchInputRef = React.useRef<HTMLInputElement | null>(null);
+    const menuControllerRef = React.useRef<DropdownMenuController | null>(null);
+    if (!menuControllerRef.current) {
+        menuControllerRef.current = createDropdownMenuController();
+    }
+    const menuController = menuControllerRef.current;
+    const rootRef = React.useRef<HTMLDivElement | null>(null);
+
+    // 原生界面的 search action 通过派发事件通知搜索框开/关（action 元素由
+    // ItemView.addAction 提供，不在本 React 树内，无法直接共享 state）。
+    React.useEffect(() => {
+        const doc = getDoc(rootRef.current);
+        const handler = (event: Event) => {
+            const detail = (event as CustomEvent<{ open?: boolean }>).detail;
+            setIsSearchOpen(detail?.open ?? false);
+            if (detail?.open) {
+                getWin(rootRef.current).setTimeout(() => searchInputRef.current?.focus(), 0);
+            } else {
+                setSearchText('');
+                onSearchChange?.('');
+            }
+        };
+        doc.addEventListener('buttons-panel-search-toggle', handler);
+        return () => doc.removeEventListener('buttons-panel-search-toggle', handler);
+    }, [onSearchChange]);
 
     const handleSearchButtonClick = () => {
         setIsSearchOpen((prev) => {
@@ -175,7 +303,7 @@ export const NavigationBar: React.FC<NavigationBarProps> = ({
                 onSearchChange?.('');
             } else {
                 // 打开搜索时自动聚焦输入框
-                window.setTimeout(() => {
+                getWin(searchInputRef.current).setTimeout(() => {
                     searchInputRef.current?.focus();
                 }, 0);
             }
@@ -207,13 +335,10 @@ export const NavigationBar: React.FC<NavigationBarProps> = ({
         tabs: t('tabs_view'),
         folder: t('folder_view'),
     };
-    const viewIcon = viewIconMap[panelViewType] ?? 'list';
-    const styleIcon = displayStyle === 'icon_top' ? 'layout-panel-top' : 'layout-panel-left';
-    // 交互模式图标：locked→lock, sort→arrow-up-down, edit→pencil
-    const interactionIcon =
-        interactionMode === 'locked' ? 'lock' :
-        interactionMode === 'edit'   ? 'pencil' :
-        'arrow-up-down';
+    // 按钮图标固定，不随当前选项变化
+    const viewIcon = 'layers';
+    const styleIcon = 'palette';
+    const interactionIcon = 'settings-2';
 
     // ---- 视图模式下拉选项 ----
     const viewTypes: PanelViewType[] = ['list', 'tabs', 'folder'];
@@ -273,20 +398,17 @@ export const NavigationBar: React.FC<NavigationBarProps> = ({
         },
     ];
 
-    // ---- 当前选项的悬浮提示文字 ----
-    const viewLabel = viewLabelMap[panelViewType] ?? t('list_view');
-    const styleLabel = isFolder ? t('icon_top') : displayStyle === 'icon_left' ? t('icon_left') : t('icon_top');
-    const interactionLabel =
-        interactionMode === 'locked' ? t('interaction_locked') :
-        interactionMode === 'edit'   ? t('interaction_edit') :
-        t('interaction_sort');
+    // ---- 按钮名称固定为分类名 ----
+    const viewLabel = t('native_menu_view');
+    const styleLabel = t('native_menu_style');
+    const interactionLabel = t('native_menu_interaction');
 
     // ---- 搜索输入区占位文字 ----
     const searchPlaceholder = t('search_placeholder') || '输入并开始搜索…';
 
     return (
         <>
-            <div className="nav-buttons-container">
+            <div className="nav-buttons-container" ref={rootRef}>
                 <NavIconButton
                     icon="search"
                     label={t('search') || '筛选'}
@@ -298,18 +420,24 @@ export const NavigationBar: React.FC<NavigationBarProps> = ({
                     icon={viewIcon}
                     label={viewLabel}
                     className="view-btn"
+                    menuKey="view"
+                    controller={menuController}
                     options={viewOptions}
                 />
                 <DropdownButton
                     icon={styleIcon}
                     label={styleLabel}
                     className="style-btn"
+                    menuKey="style"
+                    controller={menuController}
                     options={styleOptions}
                 />
                 <DropdownButton
                     icon={interactionIcon}
                     label={interactionLabel}
                     className="edit-mode-btn"
+                    menuKey="edit-mode"
+                    controller={menuController}
                     options={interactionOptions}
                 />
                 <NavIconButton

@@ -4,6 +4,7 @@ import { usePluginContext } from '@/contexts/PluginContext';
 import { ButtonEditModal } from '@/components/modal/ButtonEditModal';
 import { useButtonOperations } from './useButtonOperations';
 import { t } from '@/utils/i18n';
+import { getDoc, showMenu } from '@/utils/nativeInterface';
 import type { ButtonConfig, CategoryConfig } from '@/types';
 
 /**
@@ -20,6 +21,8 @@ export function useButtonMenu(button: ButtonConfig, category: CategoryConfig) {
             e.preventDefault();
             e.stopPropagation();
 
+            const anchor = (e.currentTarget as HTMLElement | null) ?? null;
+            const doc = getDoc(anchor);
             const menu = new Menu();
 
             menu.addItem((item: MenuItem) => {
@@ -28,7 +31,7 @@ export function useButtonMenu(button: ButtonConfig, category: CategoryConfig) {
                     .onClick(() => {
                         new ButtonEditModal(app, plugin, button, category, () => {
                             void plugin.saveSettings();
-                            activeDocument.dispatchEvent(new CustomEvent('buttons-panel-refresh'));
+                            doc.dispatchEvent(new CustomEvent('buttons-panel-refresh'));
                         }).open();
                     });
             });
@@ -49,7 +52,7 @@ export function useButtonMenu(button: ButtonConfig, category: CategoryConfig) {
                     });
             });
 
-            menu.showAtMouseEvent(e);
+            showMenu(menu, e, anchor);
         },
         [button, category, plugin, app, copyButton, deleteButton]
     );

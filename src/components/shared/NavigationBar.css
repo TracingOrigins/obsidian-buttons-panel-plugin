@@ -2,3 +2,30 @@
 body .workspace-leaf-content .buttons-panel .nav-buttons-container .nav-action-button.is-active {
     color: var(--interactive-accent);
 }
+
+/* ========== 原生界面适配（Obsidian 1.16.0+） ==========
+   仅在手机原生界面开启时生效（body.has-native-chrome）。
+   桌面端与普通移动端不会匹配这些选择器，样式保持原样。 */
+/* 原生界面下按钮交由 ItemView.addAction 提供，隐藏自建按钮容器，仅保留搜索框 */
+body.has-native-chrome .buttons-panel .nav-buttons-container {
+    display: none;
+}
+
+body.has-native-chrome .workspace-leaf-content.buttons-panel .nav-buttons-container .nav-action-button.is-active {
+    color: var(--icon-color-active, var(--interactive-accent));
+}
+
+body.has-native-chrome .buttons-panel .nav-buttons-container {
+    gap: 4px;
+    padding: 4px 6px;
+}
+
+body.has-native-chrome .buttons-panel .nav-buttons-container .nav-action-button {
+    min-width: 32px;
+    min-height: 32px;
+    padding: 6px;
+}
+
+body.has-native-chrome .buttons-panel .search-input-container input {
+    font-size: var(--font-preferred-size, var(--font-text-size));
+}

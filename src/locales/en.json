@@ -186,5 +186,8 @@
     "tabs_wrap_desc": "When enabled, tabs will automatically wrap to the next line based on page width instead of horizontal scrolling",
     "tabs_options": "Tabs view",
     "auto_collapse_list_view": "Auto collapse in list view",
-    "auto_collapse_list_view_desc": "When enabled, each time you open list view, all categories start collapsed"
+    "auto_collapse_list_view_desc": "When enabled, each time you open list view, all categories start collapsed",
+    "native_menu_view": "View",
+    "native_menu_style": "Style",
+    "native_menu_interaction": "Mode"
 }

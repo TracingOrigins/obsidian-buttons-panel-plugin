@@ -5,6 +5,7 @@ import { ButtonsPanelPlugin } from '@/types/plugin';
 import { PanelConfig } from '@/types';
 import { ReactRoot } from '@/utils/ReactRoot';
 import { NavigationBar } from '@/components/shared/NavigationBar';
+import { dispatchPanelEvent, hasNativeChrome } from '@/utils/nativeInterface';
 
 /**
  * NavigationBarRenderer
@@ -51,20 +52,21 @@ export class NavigationBarRenderer {
                 displayStyle={this.panelConfig.displayStyle}
                 interactionMode={this.panelConfig.interactionMode ?? 'sort'}
                 showTopNavBar={this.panelConfig.showTopNavBar}
+                forceSearchOpen={hasNativeChrome(actionsWrapper)}
                 onChangeView={(viewType) => {
                     this.panelConfig.panelViewType = viewType;
                     void this.plugin.saveSettings();
-                    activeDocument.dispatchEvent(new CustomEvent('buttons-panel-refresh'));
+                    dispatchPanelEvent(actionsWrapper, 'buttons-panel-refresh');
                 }}
                 onChangeStyle={(style) => {
                     this.panelConfig.displayStyle = style;
                     void this.plugin.saveSettings();
-                    activeDocument.dispatchEvent(new CustomEvent('buttons-panel-refresh'));
+                    dispatchPanelEvent(actionsWrapper, 'buttons-panel-refresh');
                 }}
                 onChangeInteractionMode={(mode) => {
                     this.panelConfig.interactionMode = mode;
                     void this.plugin.saveSettings();
-                    activeDocument.dispatchEvent(new CustomEvent('buttons-panel-refresh'));
+                    dispatchPanelEvent(actionsWrapper, 'buttons-panel-refresh');
                 }}
                 onOpenSettings={() => {
                     const pluginWithSettings = this.plugin as unknown as {
@@ -73,11 +75,7 @@ export class NavigationBarRenderer {
                     pluginWithSettings.activateSettingsView?.();
                 }}
                 onSearchChange={(query) => {
-                    activeDocument.dispatchEvent(
-                        new CustomEvent('buttons-panel-search', {
-                            detail: { query },
-                        })
-                    );
+                    dispatchPanelEvent(actionsWrapper, 'buttons-panel-search', { query });
                 }}
             />
         );

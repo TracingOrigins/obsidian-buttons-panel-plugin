@@ -2,6 +2,7 @@ import { Menu, MenuItem, App } from 'obsidian';
 import { CategoryEditModal } from '@/components/modal/CategoryEditModal';
 import { CategoryDeleteModal } from '@/components/modal/CategoryDeleteModal';
 import { t } from '@/utils/i18n';
+import { getDoc, showMenu } from '@/utils/nativeInterface';
 import type { CategoryConfig, ButtonsPanelPlugin } from '@/types';
 
 /**
@@ -17,6 +18,8 @@ export function createCategoryMenuHandler(
         e.preventDefault();
         e.stopPropagation();
 
+        const anchor = (e.currentTarget as HTMLElement | null) ?? null;
+        const doc = getDoc(anchor);
         const menu = new Menu();
 
         menu.addItem((item: MenuItem) => {
@@ -25,7 +28,7 @@ export function createCategoryMenuHandler(
                 .onClick(() => {
                     new CategoryEditModal(app, plugin, category, () => {
                         void plugin.saveSettings();
-                        activeDocument.dispatchEvent(new CustomEvent('buttons-panel-refresh'));
+                        doc.dispatchEvent(new CustomEvent('buttons-panel-refresh'));
                     }).open();
                 });
         });
@@ -48,7 +51,7 @@ export function createCategoryMenuHandler(
                         };
                         plugin.settings.categories.push(newCategory);
                         await plugin.saveSettings();
-                        activeDocument.dispatchEvent(new CustomEvent('buttons-panel-refresh'));
+                        doc.dispatchEvent(new CustomEvent('buttons-panel-refresh'));
                     })();
                 });
         });
@@ -58,11 +61,11 @@ export function createCategoryMenuHandler(
                 .setIcon('trash')
                 .onClick(() => {
                     new CategoryDeleteModal(app, plugin, category, () => {
-                        activeDocument.dispatchEvent(new CustomEvent('buttons-panel-refresh'));
+                        doc.dispatchEvent(new CustomEvent('buttons-panel-refresh'));
                     }).open();
                 });
         });
 
-        menu.showAtMouseEvent(e);
+        showMenu(menu, e, anchor);
     };
 }

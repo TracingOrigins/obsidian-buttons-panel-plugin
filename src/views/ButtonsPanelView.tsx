@@ -10,12 +10,28 @@
 // - 详细参数、返回值、用途说明
 
 import React from 'react';
-import { ItemView, WorkspaceLeaf, debounce } from 'obsidian';
+import { ItemView, WorkspaceLeaf, debounce, Menu, MenuItem } from 'obsidian';
 import { ButtonsPanelPlugin, CategoryConfig, PanelConfig } from '@/types';
+import type { InteractionMode } from '@/types';
+import type { PanelViewType } from '@/utils/panelViewType';
 import { t } from '@/utils/i18n';
 import { NavigationBarRenderer } from '@/views/renderers/NavigationBarRenderer';
 import { ReactRoot } from '@/utils/ReactRoot';
 import { ButtonsPanelApp } from '@/components/buttons-panel/ButtonsPanelApp';
+import { dispatchPanelEvent, hasNativeChrome, showMenu } from '@/utils/nativeInterface';
+
+type NativeCategoryKey = 'view' | 'style' | 'edit-mode';
+
+type MenuItemWithSubmenu = MenuItem & {
+    setSubmenu?: () => Menu;
+};
+
+interface NativeMenuOption {
+    icon: string;
+    title: string;
+    checked: boolean;
+    onClick: () => void;
+}
 
 /**
  * 按钮面板主视图类
@@ -39,6 +55,8 @@ export class ButtonsPanelView extends ItemView {
     private debouncedRender: () => void;
     /** 顶部导航栏渲染器（挂载在 Obsidian view-header 同级位置） */
     private navigationBarRenderer: NavigationBarRenderer | null = null;
+    /** 原生界面下搜索框是否展开（与 React 组件 isSearchOpen 同步） */
+    private nativeSearchOpen = true;
 
     /**
      * 构造函数，初始化视图和所有模块化组件
@@ -79,11 +97,11 @@ export class ButtonsPanelView extends ItemView {
             this.renderPanel();
         };
         // 使用视图的 registerDomEvent 注册自定义 DOM 事件
-        this.registerDomEvent(activeDocument, 'buttons-panel-refresh', this.handleRefreshEvent);
+        this.registerDomEvent(this.containerEl.doc, 'buttons-panel-refresh', this.handleRefreshEvent);
 
         // 监听来自导航栏的搜索事件
         this.registerDomEvent(
-            activeDocument,
+            this.containerEl.doc,
             'buttons-panel-search',
             (event: Event) => {
                 const customEvent = event as CustomEvent<{ query?: string }>;
@@ -91,6 +109,209 @@ export class ButtonsPanelView extends ItemView {
                 this.debouncedRender();
             }
         );
+    }
+
+    /**
+     * 原生界面：把面板操作项按固定顺序注入 Obsidian 的窗格菜单。
+     *
+     * 顺序：关闭（Obsidian 原生添加）→ 分隔 → 搜索 → 视图 → 样式 → 交互模式 → 选项。
+     * 所有项来自同一来源 onPaneMenu，顺序可控，彼此紧邻不再插入多余分隔。
+     * MenuItem.setSubmenu() 让 Obsidian 原生渲染 > 展开箭头、同位置二级菜单与
+     * ← 返回按钮；桌面端保持原样，不注入。
+     */
+    onPaneMenu(menu: Menu, source: string): void {
+        super.onPaneMenu(menu, source);
+        if (!hasNativeChrome(this.containerEl)) {
+            return;
+        }
+
+        // "关闭"由 Obsidian 原生添加，这里加一道分隔把它与我们的操作项隔开
+        menu.addSeparator();
+
+        // 搜索：用原生 setChecked 显示对勾，点击 toggle 并同步 React 搜索框
+        menu.addItem((item) => {
+            item.setTitle(t('search') || '筛选')
+                .setIcon('search')
+                .setChecked(this.nativeSearchOpen)
+                .onClick(() => {
+                    this.nativeSearchOpen = !this.nativeSearchOpen;
+                    dispatchPanelEvent(this.containerEl, 'buttons-panel-search-toggle', {
+                        open: this.nativeSearchOpen,
+                    });
+                });
+        });
+
+        // 视图 / 样式 / 交互模式：原生二级菜单，彼此紧邻不分隔
+        const keys: NativeCategoryKey[] = ['view', 'style', 'edit-mode'];
+        for (const key of keys) {
+            const title = this.nativeCategoryTitle(key);
+            const icon = this.nativeFixedIcon(key);
+            const options = this.buildCategoryOptions(key);
+
+            menu.addItem((item) => {
+                item.setTitle(title).setIcon(icon);
+                const itemWithSubmenu = item as MenuItemWithSubmenu;
+                if (typeof itemWithSubmenu.setSubmenu === 'function') {
+                    const submenu = itemWithSubmenu.setSubmenu();
+                    for (const opt of options) {
+                        submenu.addItem((subItem) => {
+                            subItem
+                                .setTitle(opt.title)
+                                .setIcon(opt.icon)
+                                .setChecked(opt.checked)
+                                .onClick(opt.onClick);
+                        });
+                    }
+                    return;
+                }
+
+                // 回退：旧版本无 setSubmenu 时点击弹出平铺菜单
+                item.onClick((evt) => {
+                    const flat = new Menu();
+                    for (const opt of options) {
+                        flat.addItem((subItem) => {
+                            subItem
+                                .setTitle(opt.title)
+                                .setIcon(opt.icon)
+                                .setChecked(opt.checked)
+                                .onClick(opt.onClick);
+                        });
+                    }
+                    showMenu(flat, evt, this.containerEl, false, 'bottom-right');
+                });
+            });
+        }
+
+        // 选项（设置）
+        menu.addItem((item) => {
+            item.setTitle(t('buttons_panel_options'))
+                .setIcon('settings')
+                .onClick(() => {
+                    const pluginWithSettings = this.plugin as unknown as {
+                        activateSettingsView?: () => void;
+                    };
+                    pluginWithSettings.activateSettingsView?.();
+                });
+        });
+    }
+
+    /** 应用原生菜单选项引起的配置变更 */
+    private applyPanelChange(updater: () => void): void {
+        updater();
+        const cfg = this.plugin.settings.panelConfig;
+        this.panelConfig = cfg;
+        this.navigationBarRenderer?.updatePanelConfig(cfg);
+        this.navigationBarRenderer?.createNavigationBar(this.containerEl);
+        this.debouncedRender();
+    }
+
+    private buildCategoryOptions(key: NativeCategoryKey): NativeMenuOption[] {
+        const cfg = this.plugin.settings.panelConfig;
+
+        if (key === 'view') {
+            const types: PanelViewType[] = ['list', 'tabs', 'folder'];
+            return types.map((type) => ({
+                icon: this.viewIconFor(type),
+                title: this.viewLabelFor(type),
+                checked: cfg.panelViewType === type,
+                onClick: () =>
+                    this.applyPanelChange(() => {
+                        cfg.panelViewType = type;
+                        void this.plugin.saveSettings();
+                    }),
+            }));
+        }
+
+        if (key === 'style') {
+            if (cfg.panelViewType === 'folder') {
+                return [
+                    {
+                        icon: 'layout-panel-top',
+                        title: t('icon_top'),
+                        checked: true,
+                        onClick: () => {},
+                    },
+                ];
+            }
+            return [
+                {
+                    icon: 'layout-panel-left',
+                    title: t('icon_left'),
+                    checked: cfg.displayStyle === 'icon_left',
+                    onClick: () =>
+                        this.applyPanelChange(() => {
+                            cfg.displayStyle = 'icon_left';
+                            void this.plugin.saveSettings();
+                        }),
+                },
+                {
+                    icon: 'layout-panel-top',
+                    title: t('icon_top'),
+                    checked: cfg.displayStyle === 'icon_top',
+                    onClick: () =>
+                        this.applyPanelChange(() => {
+                            cfg.displayStyle = 'icon_top';
+                            void this.plugin.saveSettings();
+                        }),
+                },
+            ];
+        }
+
+        const modes: InteractionMode[] = ['locked', 'sort', 'edit'];
+        return modes.map((mode) => ({
+            icon: this.interactionIconFor(mode),
+            title: this.interactionLabelFor(mode),
+            checked: cfg.interactionMode === mode,
+            onClick: () =>
+                this.applyPanelChange(() => {
+                    cfg.interactionMode = mode;
+                    void this.plugin.saveSettings();
+                }),
+        }));
+    }
+
+    private nativeCategoryTitle(key: NativeCategoryKey): string {
+        if (key === 'view') {
+            return t('native_menu_view');
+        }
+        if (key === 'style') {
+            return t('native_menu_style');
+        }
+        return t('native_menu_interaction');
+    }
+
+    private viewIconFor(type: PanelViewType): string {
+        return type === 'tabs' ? 'tabs' : type === 'folder' ? 'folder' : 'list';
+    }
+
+    private viewLabelFor(type: PanelViewType): string {
+        return type === 'tabs'
+            ? t('tabs_view')
+            : type === 'folder'
+              ? t('folder_view')
+              : t('list_view');
+    }
+
+    private interactionIconFor(mode: InteractionMode): string {
+        return mode === 'locked' ? 'lock' : mode === 'edit' ? 'pencil' : 'arrow-up-down';
+    }
+
+    private interactionLabelFor(mode: InteractionMode): string {
+        return mode === 'locked'
+            ? t('interaction_locked')
+            : mode === 'edit'
+              ? t('interaction_edit')
+              : t('interaction_sort');
+    }
+
+    private nativeFixedIcon(key: NativeCategoryKey): string {
+        if (key === 'view') {
+            return 'layers';
+        }
+        if (key === 'style') {
+            return 'palette';
+        }
+        return 'settings-2';
     }
 
     /**

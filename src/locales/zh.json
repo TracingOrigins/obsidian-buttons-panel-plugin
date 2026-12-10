@@ -185,5 +185,8 @@
     "tabs_wrap_desc": "启用后标签页会根据页面宽度自动换行，而不是横向滚动",
     "tabs_options": "标签页视图",
     "auto_collapse_list_view": "列表视图默认折叠",
-    "auto_collapse_list_view_desc": "启用后，每次打开列表视图时默认折叠所有分类"
+    "auto_collapse_list_view_desc": "启用后，每次打开列表视图时默认折叠所有分类",
+    "native_menu_view": "视图",
+    "native_menu_style": "样式",
+    "native_menu_interaction": "模式"
 }
